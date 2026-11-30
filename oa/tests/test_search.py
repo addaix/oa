@@ -183,7 +183,9 @@ def test_vector_store_search_functionality():
         assert vs_id and len(file_mapping) == len(docs)
         search_func = mk_search_func_for_oa_vector_store(vs_id, file_mapping)
         assert callable(search_func)
-        assert isinstance(search_func("programming"), list)
+        results = search_func("programming")
+        assert isinstance(results, list) and results, "a real hit must not come back empty"
+        assert set(results) <= set(docs), results
     finally:
         _delete_vector_store(vs_id, file_mapping)
 
@@ -316,3 +318,31 @@ if __name__ == "__main__":
     print("To run full API tests, call:")
     print("  test_vector_store_search_with_api()")
     print("  check_search_func_factory(docs_to_search_func_factory_via_vector_store)")
+
+
+def test_search_func_parses_file_search_call_and_asks_for_results(monkeypatch):
+    """Offline (mocked client): hits are read from ``file_search_call`` items and the
+    request includes the results; a ``doc_id_mapping`` translates file ids to keys."""
+    from types import SimpleNamespace as NS
+
+    from oa.vector_stores import mk_search_func_for_oa_vector_store
+
+    calls = []
+
+    def create(**kwargs):
+        calls.append(kwargs)
+        return NS(
+            output=[
+                NS(type="file_search_call", results=[NS(file_id="f2"), NS(file_id="f1")]),
+                NS(type="message"),
+            ]
+        )
+
+    import openai
+
+    client = openai.Client(api_key="not-a-real-key")
+    monkeypatch.setattr(client, "responses", NS(create=create))
+    search = mk_search_func_for_oa_vector_store("vs", {"f1": "doc1", "f2": "doc2"}, client=client)
+    assert search("q") == ["doc2", "doc1"]
+    assert calls[0]["include"] == ["file_search_call.results"]
+    assert mk_search_func_for_oa_vector_store("vs", client=client)("q") == ["f2", "f1"]

@@ -157,6 +157,31 @@ def bind_and_modify(func, *bound_args, _param_changes: dict = (), **bound_kwargs
     return wrap(func, ingress=ingress)
 
 
+def _file_ids_of_file_search_calls(response) -> list[str]:
+    """File ids of the hits in a Responses API response, best first, without repeats.
+
+    The hits live in the ``file_search_call`` output items, in ``.results`` (``None`` when
+    the call was made without ``include=["file_search_call.results"]``).
+
+    >>> from types import SimpleNamespace as NS
+    >>> response = NS(output=[
+    ...     NS(type="file_search_call", results=[NS(file_id="a"), NS(file_id="b")]),
+    ...     NS(type="message"),
+    ...     NS(type="file_search_call", results=[NS(file_id="a")]),
+    ...     NS(type="file_search_call", results=None),
+    ... ])
+    >>> _file_ids_of_file_search_calls(response)
+    ['a', 'b']
+    """
+    file_ids = []
+    for output in response.output:
+        if output.type == "file_search_call":
+            for result in output.results or ():
+                if result.file_id not in file_ids:
+                    file_ids.append(result.file_id)
+    return file_ids
+
+
 def mk_search_func_for_oa_vector_store(
     vector_store_id: str, doc_id_mapping: Mapping[str, str] = None, *, client=None
 ) -> Callable[[Query], SearchResults]:
@@ -176,7 +201,8 @@ def mk_search_func_for_oa_vector_store(
         """
         Search function that uses the Responses API to perform the search.
         """
-        # Use the new Responses API with a single call
+        # The Responses API only returns the matched chunks when asked to include them
+        kwargs.setdefault("include", ["file_search_call.results"])
         response = oa_stores.client.responses.create(
             model="gpt-4o",
             input=query,
@@ -191,11 +217,7 @@ def mk_search_func_for_oa_vector_store(
         )
 
         # Extract file IDs from the response
-        file_ids = []
-        for output in response.output:
-            if output.type == "file_search":
-                for result in output.file_search.results:
-                    file_ids.append(result.file_id)
+        file_ids = _file_ids_of_file_search_calls(response)
 
         if doc_id_mapping:
             return [
